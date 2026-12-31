@@ -171,18 +171,21 @@ class ProxyService : Service() {
                 refreshIps()
             }
             override fun onLost(network: Network) {
-                if (cellularNetwork.compareAndSet(network, null)) {
+                // Callbacks can supply different Network objects for the same network ID.
+                val previous = cellularNetwork.getAndUpdate { current ->
+                    if (current == network) null else current
+                }
+                if (previous == network) {
                     ProxyState.log("Cellular network lost")
                     refreshIps()
                 }
             }
         }
         cellularCallback = cb
+        cellularNetwork.set(NetworkInterfaces.firstCellularNetwork(cm))
         // requestNetwork keeps the cellular radio up even if WiFi is the default
         // route, which is exactly what we want for a residential proxy.
         cm.requestNetwork(req, cb)
-        // Seed immediately in case cellular is already up.
-        cellularNetwork.set(NetworkInterfaces.firstCellularNetwork(cm))
     }
 
     private fun unregisterCellularCallback() {

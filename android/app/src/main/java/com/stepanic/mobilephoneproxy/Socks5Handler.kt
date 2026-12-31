@@ -20,7 +20,7 @@ import kotlin.concurrent.thread
 
 internal class Socks5Handler(
     private val client: Socket,
-    private val network: Network?,
+    private val outbound: OutboundNetwork,
     input: InputStream,
     private val output: OutputStream,
 ) {
@@ -41,34 +41,32 @@ internal class Socks5Handler(
         if (version != 5 || reserved != 0) return reply(1)
         if (command != 1 && command != 3) return reply(7)
         val destination = readAddress(input) ?: return reply(8)
-        val cellular = network ?: return reply(3)
         client.soTimeout = 0
-        if (command == 1) connect(destination, cellular, relay)
-        else associate(destination, cellular)
+        if (command == 1) connect(destination, relay)
+        else associate(destination)
     }
 
-    private fun connect(destination: Address, cellular: Network, relay: (Socket) -> Unit) {
+    private fun connect(destination: Address, relay: (Socket) -> Unit) {
         if (destination.port == 0) return reply(1)
-        Socket().use { upstream ->
-            try {
-                cellular.bindSocket(upstream)
-                upstream.connect(destination.resolve(cellular), TIMEOUT_MS)
-                upstream.tcpNoDelay = true
-            } catch (error: IOException) {
-                reply(when (error) {
-                    is NoRouteToHostException -> 3
-                    is UnknownHostException, is SocketTimeoutException -> 4
-                    is ConnectException -> 5
-                    else -> 1
-                })
-                return
-            }
+        val remote = try {
+            outbound.connect(destination::resolve)
+        } catch (error: IOException) {
+            ProxyState.log("SOCKS5 CONNECT failed (${destination.host}:${destination.port}): ${error.message}")
+            return reply(when (error) {
+                is NoRouteToHostException -> 3
+                is UnknownHostException, is SocketTimeoutException -> 4
+                is ConnectException -> 5
+                else -> 1
+            })
+        }
+        remote.use { upstream ->
+            upstream.tcpNoDelay = true
             reply(0, upstream.localSocketAddress as InetSocketAddress)
             relay(upstream)
         }
     }
 
-    private fun associate(destination: Address, cellular: Network) {
+    private fun associate(destination: Address) {
         // Always restrict ingress to the TCP peer. A supplied port further
         // restricts ingress; with port 0, the first valid datagram pins it.
         val peer = AtomicReference(
@@ -76,11 +74,13 @@ internal class Socks5Handler(
         )
         DatagramSocket(null).use { local ->
             DatagramSocket(null).use { upstream ->
-                try {
+                val network = try {
                     local.bind(InetSocketAddress(client.localAddress, 0))
-                    cellular.bindSocket(upstream)
+                    val network = outbound.bind { it.bindSocket(upstream) }
                     upstream.bind(InetSocketAddress(0))
-                } catch (_: IOException) {
+                    network
+                } catch (error: IOException) {
+                    ProxyState.log("SOCKS5 UDP relay setup failed: ${error.message}")
                     return reply(1)
                 }
                 val targets = mutableSetOf<InetSocketAddress>()
@@ -92,7 +92,7 @@ internal class Socks5Handler(
                         if (peer.get()?.let { it != source } == true) return@receive
                         val data = parseDatagram(packet) ?: return@receive
                         peer.compareAndSet(null, source)
-                        val target = data.first.resolve(cellular)
+                        val target = data.first.resolve(network)
                         synchronized(targets) {
                             if (targets.size >= MAX_TARGETS && target !in targets) return@receive
                             targets.add(target)
@@ -151,8 +151,9 @@ internal class Socks5Handler(
         output.flush()
     }
 
-    private data class Address(val host: String?, val ip: InetAddress?, val port: Int) {
-        fun resolve(network: Network) = InetSocketAddress(ip ?: network.getByName(host), port)
+    private data class Address(val host: String, val ip: InetAddress?, val port: Int) {
+        fun resolve(network: Network?): InetSocketAddress =
+            ip?.let { InetSocketAddress(it, port) } ?: OutboundNetwork.resolve(host, port, network)
     }
 
     private fun readAddress(data: DataInputStream): Address? {
@@ -169,7 +170,8 @@ internal class Socks5Handler(
             if (bytes.isEmpty() || bytes.any { it.toInt() !in 33..126 }) return null
             return Address(String(bytes, Charsets.US_ASCII), null, port)
         }
-        return Address(null, InetAddress.getByAddress(bytes), port)
+        val ip = InetAddress.getByAddress(bytes)
+        return Address(ip.hostAddress.orEmpty(), ip, port)
     }
 
     private fun encodeAddress(endpoint: InetSocketAddress): ByteArray {

@@ -24,8 +24,10 @@ control connection open and allow the client to reach the UDP relay port
 returned by the phone. The relay accepts datagrams only from the TCP peer's
 IP and pins the UDP source port. SOCKS5 supports IPv4, IPv6 and hostnames;
 it does not support `BIND`, fragmented UDP datagrams, or authentication.
-Use the proxy on a trusted network. On phones, SOCKS5 requires cellular
-egress and does not fall back to WiFi.
+Use the proxy on a trusted network. On Android, both HTTP and SOCKS5 use
+the system default route if cellular is unavailable or Android denies
+binding to it. This can send traffic over WiFi. On iOS, SOCKS5 requires
+cellular egress.
 
 ## Why
 
