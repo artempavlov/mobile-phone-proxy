@@ -129,7 +129,9 @@ class ProxyService : Service() {
                     clients.add(client)
                     executor.execute {
                         try {
-                            HttpProxyHandler(client, cellularNetwork.get()).run()
+                            HttpProxyHandler(client, cellularNetwork.get()) {
+                                NetworkInterfaces.networkForLocalAddress(cm, client.localAddress)
+                            }.run()
                         } finally {
                             synchronized(clients) { clients.remove(client) }
                         }

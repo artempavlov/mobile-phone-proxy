@@ -18,6 +18,7 @@ import java.net.Socket
 class HttpProxyHandler(
     private val client: Socket,
     private val cellularNetwork: Network?,
+    private val clientNetwork: () -> Network?,
 ) : Runnable {
 
     override fun run() {
@@ -32,7 +33,7 @@ class HttpProxyHandler(
             cin.reset()
             val outbound = OutboundNetwork(cellularNetwork)
             if (version == 5) {
-                Socks5Handler(client, outbound, cin, cout).run { upstream ->
+                Socks5Handler(client, outbound, clientNetwork, cin, cout).run { upstream ->
                     relay(cin, upstream.getOutputStream(), upstream.getInputStream(), cout, upstream)
                 }
                 return

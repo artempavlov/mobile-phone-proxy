@@ -6,6 +6,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 
 /**
@@ -22,6 +23,11 @@ object NetworkInterfaces {
 
     fun connectivityManager(ctx: Context): ConnectivityManager =
         ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    fun networkForLocalAddress(cm: ConnectivityManager, address: InetAddress): Network? =
+        cm.allNetworks.firstOrNull { network ->
+            cm.getLinkProperties(network)?.linkAddresses?.any { it.address == address } == true
+        }
 
     /** First IPv4 address attached to a Network that satisfies [transport]. */
     fun ipForTransport(cm: ConnectivityManager, transport: Int): String? {

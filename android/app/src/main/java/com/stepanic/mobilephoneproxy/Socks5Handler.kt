@@ -21,6 +21,7 @@ import kotlin.concurrent.thread
 internal class Socks5Handler(
     private val client: Socket,
     private val outbound: OutboundNetwork,
+    private val clientNetwork: () -> Network?,
     input: InputStream,
     private val output: OutputStream,
 ) {
@@ -75,6 +76,13 @@ internal class Socks5Handler(
         DatagramSocket(null).use { local ->
             DatagramSocket(null).use { upstream ->
                 val network = try {
+                    // Reply on the ingress network even if the default route
+                    // to the client's subnet points through a VPN.
+                    try {
+                        clientNetwork()?.bindSocket(local)
+                    } catch (error: IOException) {
+                        ProxyState.log("SOCKS5 UDP relay could not bind to client network: ${error.message}")
+                    }
                     local.bind(InetSocketAddress(client.localAddress, 0))
                     val network = outbound.bind { it.bindSocket(upstream) }
                     upstream.bind(InetSocketAddress(0))
