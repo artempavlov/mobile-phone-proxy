@@ -1,6 +1,7 @@
 package com.stepanic.mobilephoneproxy
 
 import android.net.Network
+import java.io.BufferedInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -25,8 +26,17 @@ class HttpProxyHandler(
         try {
             client.tcpNoDelay = true
             client.soTimeout = 0
-            val cin = client.getInputStream()
+            val cin = BufferedInputStream(client.getInputStream())
             val cout = client.getOutputStream()
+            cin.mark(1)
+            val version = cin.read()
+            cin.reset()
+            if (version == 5) {
+                Socks5Handler(client, cellularNetwork, cin, cout).run { upstream ->
+                    relay(cin, upstream.getOutputStream(), upstream.getInputStream(), cout, upstream)
+                }
+                return
+            }
 
             val parsed = readAndParseRequest(cin)
             if (parsed == null) {

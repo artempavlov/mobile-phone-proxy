@@ -1,0 +1,186 @@
+package com.stepanic.mobilephoneproxy
+
+import android.net.Network
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+internal class Socks5Handler(
+    private val client: Socket,
+    private val network: Network?,
+    input: InputStream,
+    private val output: OutputStream,
+) {
+    private val input = DataInputStream(input)
+
+    fun run(relay: (Socket) -> Unit) {
+        client.soTimeout = TIMEOUT_MS
+        input.readUnsignedByte() // version, checked by the dispatcher
+        val methods = ByteArray(input.readUnsignedByte()).also(input::readFully)
+        val noAuth = 0.toByte() in methods
+        output.write(byteArrayOf(5, if (noAuth) 0 else 0xff.toByte()))
+        output.flush()
+        if (!noAuth) return
+
+        val version = input.readUnsignedByte()
+        val command = input.readUnsignedByte()
+        val reserved = input.readUnsignedByte()
+        if (version != 5 || reserved != 0) return reply(1)
+        if (command != 1 && command != 3) return reply(7)
+        val destination = readAddress(input) ?: return reply(8)
+        val cellular = network ?: return reply(3)
+        client.soTimeout = 0
+        if (command == 1) connect(destination, cellular, relay)
+        else associate(destination, cellular)
+    }
+
+    private fun connect(destination: Address, cellular: Network, relay: (Socket) -> Unit) {
+        if (destination.port == 0) return reply(1)
+        Socket().use { upstream ->
+            try {
+                cellular.bindSocket(upstream)
+                upstream.connect(destination.resolve(cellular), TIMEOUT_MS)
+                upstream.tcpNoDelay = true
+            } catch (error: IOException) {
+                reply(when (error) {
+                    is NoRouteToHostException -> 3
+                    is UnknownHostException, is SocketTimeoutException -> 4
+                    is ConnectException -> 5
+                    else -> 1
+                })
+                return
+            }
+            reply(0, upstream.localSocketAddress as InetSocketAddress)
+            relay(upstream)
+        }
+    }
+
+    private fun associate(destination: Address, cellular: Network) {
+        // Always restrict ingress to the TCP peer. A supplied port further
+        // restricts ingress; with port 0, the first valid datagram pins it.
+        val peer = AtomicReference(
+            destination.port.takeIf { it != 0 }?.let { InetSocketAddress(client.inetAddress, it) }
+        )
+        DatagramSocket(null).use { local ->
+            DatagramSocket(null).use { upstream ->
+                try {
+                    local.bind(InetSocketAddress(client.localAddress, 0))
+                    cellular.bindSocket(upstream)
+                    upstream.bind(InetSocketAddress(0))
+                } catch (_: IOException) {
+                    return reply(1)
+                }
+                val targets = mutableSetOf<InetSocketAddress>()
+                reply(0, local.localSocketAddress as InetSocketAddress)
+                thread(isDaemon = true, name = "socks-udp-up") {
+                    receive(local) { packet ->
+                        val source = packet.socketAddress as InetSocketAddress
+                        if (source.address != client.inetAddress) return@receive
+                        if (peer.get()?.let { it != source } == true) return@receive
+                        val data = parseDatagram(packet) ?: return@receive
+                        peer.compareAndSet(null, source)
+                        val target = data.first.resolve(cellular)
+                        synchronized(targets) {
+                            if (targets.size >= MAX_TARGETS && target !in targets) return@receive
+                            targets.add(target)
+                        }
+                        upstream.send(DatagramPacket(data.second, data.second.size, target))
+                        ProxyState.recordUp(data.second.size)
+                    }
+                }
+                thread(isDaemon = true, name = "socks-udp-down") {
+                    receive(upstream) { packet ->
+                        val target = packet.socketAddress as InetSocketAddress
+                        val destinationPeer = peer.get() ?: return@receive
+                        if (!synchronized(targets) { target in targets }) return@receive
+                        val data = byteArrayOf(0, 0, 0) + encodeAddress(target) +
+                            packet.data.copyOf(packet.length)
+                        if (data.size > MAX_DATAGRAM) return@receive
+                        local.send(DatagramPacket(data, data.size, destinationPeer))
+                        ProxyState.recordDown(packet.length)
+                    }
+                }
+                // The control TCP connection owns both UDP sockets.
+                while (input.read() != -1) { /* discard unexpected control data */ }
+            }
+        }
+    }
+
+    private fun receive(socket: DatagramSocket, handle: (DatagramPacket) -> Unit) {
+        val packet = DatagramPacket(ByteArray(65_535), 65_535)
+        while (!socket.isClosed) {
+            packet.length = packet.data.size
+            try {
+                socket.receive(packet)
+            } catch (_: IOException) {
+                return
+            }
+            try {
+                handle(packet)
+            } catch (_: IOException) {
+                // A malformed datagram or unreachable target does not end the association.
+            }
+        }
+    }
+
+    private fun parseDatagram(packet: DatagramPacket): Pair<Address, ByteArray>? {
+        val data = DataInputStream(ByteArrayInputStream(packet.data, 0, packet.length))
+        // RSV and FRAG must all be zero; SOCKS fragmentation is optional.
+        if (data.readUnsignedShort() != 0 || data.readUnsignedByte() != 0) return null
+        val destination = readAddress(data) ?: return null
+        if (destination.port == 0) return null
+        return destination to ByteArray(data.available()).also(data::readFully)
+    }
+
+    private fun reply(code: Int, bound: InetSocketAddress? = null) {
+        val address = bound?.let(::encodeAddress) ?: byteArrayOf(1, 0, 0, 0, 0, 0, 0)
+        output.write(byteArrayOf(5, code.toByte(), 0) + address)
+        output.flush()
+    }
+
+    private data class Address(val host: String?, val ip: InetAddress?, val port: Int) {
+        fun resolve(network: Network) = InetSocketAddress(ip ?: network.getByName(host), port)
+    }
+
+    private fun readAddress(data: DataInputStream): Address? {
+        val type = data.readUnsignedByte()
+        val length = when (type) {
+            1 -> 4
+            3 -> data.readUnsignedByte()
+            4 -> 16
+            else -> return null
+        }
+        val bytes = ByteArray(length).also(data::readFully)
+        val port = data.readUnsignedShort()
+        if (type == 3) {
+            if (bytes.isEmpty() || bytes.any { it.toInt() !in 33..126 }) return null
+            return Address(String(bytes, Charsets.US_ASCII), null, port)
+        }
+        return Address(null, InetAddress.getByAddress(bytes), port)
+    }
+
+    private fun encodeAddress(endpoint: InetSocketAddress): ByteArray {
+        val ip = endpoint.address.address
+        return byteArrayOf(if (ip.size == 4) 1 else 4) + ip +
+            byteArrayOf((endpoint.port shr 8).toByte(), endpoint.port.toByte())
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 15_000
+        const val MAX_TARGETS = 256
+        const val MAX_DATAGRAM = 65_507
+    }
+}

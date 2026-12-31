@@ -18,6 +18,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -38,6 +39,7 @@ class ProxyService : Service() {
     }
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
+    private val clients = mutableSetOf<Socket>()
     @Volatile private var running = false
 
     private lateinit var cm: ConnectivityManager
@@ -119,7 +121,20 @@ class ProxyService : Service() {
         while (running && !ss.isClosed) {
             try {
                 val client = ss.accept()
-                executor.execute(HttpProxyHandler(client, cellularNetwork.get()))
+                synchronized(clients) {
+                    if (ss.isClosed) {
+                        client.close()
+                        return
+                    }
+                    clients.add(client)
+                    executor.execute {
+                        try {
+                            HttpProxyHandler(client, cellularNetwork.get()).run()
+                        } finally {
+                            synchronized(clients) { clients.remove(client) }
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 if (running) ProxyState.log("accept error: ${t.message}")
             }
@@ -131,6 +146,10 @@ class ProxyService : Service() {
         running = false
         ProxyState.setRunning(false)
         runCatching { serverSocket?.close() }
+        synchronized(clients) {
+            clients.forEach { runCatching { it.close() } }
+            clients.clear()
+        }
         serverSocket = null
         acceptThread = null
         unregisterCellularCallback()

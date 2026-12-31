@@ -3,9 +3,8 @@ import Network
 
 enum HTTPProxyHandler {
 
-    static func handle(client: NWConnection, server: ProxyServer, queue: DispatchQueue) {
-        client.start(queue: queue)
-        readHeaders(client, server: server, queue: queue, accumulated: Data())
+    static func handle(client: NWConnection, server: ProxyServer, queue: DispatchQueue, firstByte: Data) {
+        readHeaders(client, server: server, queue: queue, accumulated: firstByte)
     }
 
     private static let headerLimit = 64 * 1024

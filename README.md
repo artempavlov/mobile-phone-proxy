@@ -1,6 +1,6 @@
 # Mobile Phone Proxy
 
-Turn your phone into an HTTP CONNECT proxy that routes traffic out over its
+Turn your phone into an HTTP or SOCKS5 proxy that routes traffic out over its
 **cellular** interface, while exposing the listener on **WiFi**. Point your
 laptop at `http://<phone-wifi-ip>:8888` and every request egresses through
 the carrier instead of your home network.
@@ -9,6 +9,23 @@ Native apps for **iOS** (Swift / Network.framework) and **Android**
 (Kotlin / `java.net.Socket` bound to the cellular `Network`), plus a
 **Windows/desktop** build (Go, single static `.exe`) for the "parked node"
 case. No third-party dependencies, no servers, no VPN profile.
+
+### SOCKS5 on Android and iOS
+
+SOCKS5 and HTTP share the configured port (default `8888`). To proxy TCP
+with DNS resolved by the phone, use:
+
+```bash
+curl --proxy socks5h://<phone-wifi-ip>:8888 https://example.com/
+```
+
+For UDP, use a SOCKS5 client that supports `UDP ASSOCIATE`. Keep its TCP
+control connection open and allow the client to reach the UDP relay port
+returned by the phone. The relay accepts datagrams only from the TCP peer's
+IP and pins the UDP source port. SOCKS5 supports IPv4, IPv6 and hostnames;
+it does not support `BIND`, fragmented UDP datagrams, or authentication.
+Use the proxy on a trusted network. On phones, SOCKS5 requires cellular
+egress and does not fall back to WiFi.
 
 ## Why
 
@@ -30,7 +47,7 @@ case. No third-party dependencies, no servers, no VPN profile.
 ```
 
 1. A TCP listener binds to all interfaces on a chosen port (default `8888`).
-2. For each accepted client, the proxy reads request headers up to
+2. The listener identifies SOCKS5 by its first byte. For HTTP, the proxy reads request headers up to
    `CRLF CRLF` (capped at 64 KiB).
 3. `CONNECT host:port` → opens a raw TCP socket **bound to the cellular
    interface**, returns `200`, and full-duplex relays bytes with half-close
@@ -141,6 +158,10 @@ it. On hardware the proxy does **not** auto-start — tap **Start proxy** and
 grant the local-network permission prompt.
 
 ### Android
+
+The fork's [Android build workflow](https://github.com/artempavlov/mobile-phone-proxy/actions/workflows/android.yml)
+builds a debug APK on every push to `main`. Download the APK from the run's
+**Artifacts** section.
 
 Requires Android Studio Ladybug (AGP 8.7+) or newer, JDK 17.
 

@@ -177,7 +177,7 @@ private fun UsageCard(wifiIp: String, port: Int) {
     Card(elevation = CardDefaults.cardElevation(2.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle("Use from Mac")
-            Text(url, fontFamily = FontFamily.Monospace)
+            Text("$url\nsocks5h://$wifiIp:$port", fontFamily = FontFamily.Monospace)
             Text(
                 "export https_proxy=$url\nexport http_proxy=$url",
                 fontFamily = FontFamily.Monospace,

@@ -34,7 +34,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         # Required when binding NWListener on local network in iOS 14+.
         NSLocalNetworkUsageDescription: >-
-          Used to expose an HTTP proxy to other devices on your WiFi so they can
+          Used to expose an HTTP and SOCKS5 proxy to other devices on your WiFi so they can
           tunnel traffic through this phone's cellular connection.
         # Required by iOS 14+ for the local-network permission flow to work
         # cleanly with NWListener. We don't actually advertise Bonjour, but

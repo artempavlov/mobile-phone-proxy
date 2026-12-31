@@ -45,6 +45,7 @@ final class ProxyServer: ObservableObject {
     @Published var log: [String] = []
 
     private var listener: NWListener?
+    private var socksSessions: Socks5Sessions?
     private let queue = DispatchQueue(label: "proxy.listener", qos: .userInitiated)
     private var ipRefreshTimer: Timer?
     private var publicIPTimer: Timer?
@@ -60,13 +61,15 @@ final class ProxyServer: ObservableObject {
 
             let listener = try NWListener(using: params, on: nwPort)
             self.listener = listener
+            let socksSessions = Socks5Sessions(queue: queue)
+            self.socksSessions = socksSessions
 
             listener.newConnectionHandler = { [weak self] conn in
-                guard let self else { return }
+                guard let self else { conn.cancel(); return }
                 Task { @MainActor in
                     self.activeConnections += 1
                 }
-                HTTPProxyHandler.handle(client: conn, server: self, queue: self.queue)
+                socksSessions.accept(conn, server: self)
             }
 
             listener.stateUpdateHandler = { [weak self] state in
@@ -106,6 +109,10 @@ final class ProxyServer: ObservableObject {
     func stop() {
         listener?.cancel()
         listener = nil
+        if let socksSessions {
+            queue.async { socksSessions.stop() }
+            self.socksSessions = nil
+        }
         isRunning = false
         ipRefreshTimer?.invalidate()
         ipRefreshTimer = nil

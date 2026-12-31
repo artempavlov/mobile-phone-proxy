@@ -104,7 +104,7 @@ struct ContentView: View {
                              : (server.localIP != "—" ? server.localIP : "<phone-ip>")
                     let url = "http://\(host):\(server.port)"
                     Section("Use from Mac") {
-                        Text(url)
+                        Text("\(url)\nsocks5h://\(host):\(server.port)")
                             .font(.system(.body, design: .monospaced))
                             .textSelection(.enabled)
                         Text("export https_proxy=\(url)\nexport http_proxy=\(url)")
