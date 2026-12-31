@@ -1,8 +1,9 @@
 import Foundation
 import Network
 
-// All session and connection callbacks run on the proxy listener queue.
-final class Socks5Sessions {
+// The registry is shared with the listener, but all access after construction
+// runs on its serial queue.
+final class Socks5Sessions: @unchecked Sendable {
     private let queue: DispatchQueue
     private var sessions: [ObjectIdentifier: Socks5Session] = [:]
     private var stopped = false
@@ -12,6 +13,7 @@ final class Socks5Sessions {
     }
 
     func accept(_ client: NWConnection, server: ProxyServer) {
+        dispatchPrecondition(condition: .onQueue(queue))
         client.start(queue: queue)
         client.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, error in
             guard !self.stopped, error == nil, let data, let first = data.first else {
@@ -33,6 +35,7 @@ final class Socks5Sessions {
     }
 
     func stop() {
+        dispatchPrecondition(condition: .onQueue(queue))
         stopped = true
         for session in Array(sessions.values) { session.close() }
     }
